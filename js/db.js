@@ -1,6 +1,10 @@
-const DB_NAME = 'uchet-db';
-const DB_VERSION = 3; // ПОДНЯЛИ ВЕРСИЮ ДЛЯ ЗАМЕТОК
-let dbInstance = null;
+const DB_URL = 'https://u4et.duckdns.org'; // Адрес вашего VPS
+const DB_NAME = 'uchet-db'; // Оставили для совместимости
+const DB_VERSION = 4; // Версия для сброса старых локальных данных
+
+// --- Настройки для локального режима (IndexedDB) ---
+// Если вы захотите вернуться к офлайн-режиму, раскомментируйте код ниже и закомментируйте API.
+const IS_LOCAL_MODE = false; 
 
 const MACHINES_SEED = [
   { id: 'm1', number: 1, model: 'DS600', order: 1 },
@@ -16,91 +20,109 @@ const MACHINES_SEED = [
   { id: 'm11', number: 11, model: 'DS1500', order: 11 }
 ];
 
-function openDB() {
-  return new Promise((resolve, reject) => {
-    if (dbInstance) return resolve(dbInstance);
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = (e) => {
-      const db = e.target.result;
-      if (!db.objectStoreNames.contains('machines')) {
-        const store = db.createObjectStore('machines', { keyPath: 'id' });
-        store.createIndex('order', 'order', { unique: false });
-      }
-      if (!db.objectStoreNames.contains('tasks')) {
-        const store = db.createObjectStore('tasks', { keyPath: 'id' });
-        store.createIndex('machineId', 'machineId', { unique: false });
-        store.createIndex('orderNo', 'orderNo', { unique: false });
-      }
-      if (!db.objectStoreNames.contains('history')) {
-        const store = db.createObjectStore('history', { keyPath: 'id' });
-        store.createIndex('eventDate', 'eventDate', { unique: false });
-        store.createIndex('orderNo', 'orderNo', { unique: false });
-        store.createIndex('machineId', 'machineId', { unique: false });
-      }
-      if (!db.objectStoreNames.contains('parts')) {
-        const store = db.createObjectStore('parts', { keyPath: 'id' });
-        store.createIndex('name', 'name', { unique: false });
-      }
-      if (!db.objectStoreNames.contains('toolings')) {
-        const store = db.createObjectStore('toolings', { keyPath: 'id' });
-        store.createIndex('code', 'code', { unique: false });
-      }
-      // НОВАЯ ТАБЛИЦА ДЛЯ ИНСТРУКЦИЙ
-      if (!db.objectStoreNames.contains('notes')) {
-        const store = db.createObjectStore('notes', { keyPath: 'id' });
-        store.createIndex('title', 'title', { unique: false });
-      }
-    };
-    req.onsuccess = (e) => { dbInstance = e.target.result; resolve(dbInstance); };
-    req.onerror = (e) => reject(e.target.error);
+// --- АВТОРИЗАЦИЯ ---
+async function loginUser(email, password) {
+  const response = await fetch(`${DB_URL}/api/collections/users/auth-with-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identity: email, password: password })
   });
+  
+  if (!response.ok) {
+    const err = await response.json();
+    throw new Error(err.message || 'Ошибка входа');
+  }
+  
+  const data = await response.json();
+  localStorage.setItem('pb_token', data.token);
+  localStorage.setItem('pb_user', JSON.stringify(data.record));
+  return data.record;
+}
+
+function getToken() {
+  return localStorage.getItem('pb_token');
+}
+
+function logoutUser() {
+  localStorage.removeItem('pb_token');
+  localStorage.removeItem('pb_user');
+  location.reload();
+}
+
+// --- API ЗАПРОСЫ К POCKETBASE ---
+async function apiFetch(endpoint, options = {}) {
+  const token = getToken();
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(token ? { 'Authorization': token } : {}),
+    ...options.headers
+  };
+
+  const response = await fetch(`${DB_URL}/api/${endpoint}`, { ...options, headers });
+  
+  if (response.status === 401) {
+    // Токен протух или неверный - разлогиниваем
+    logoutUser();
+    throw new Error('Требуется авторизация');
+  }
+  
+  if (!response.ok) {
+    const err = await response.json();
+    throw new Error(err.message || 'Ошибка запроса');
+  }
+  
+  return await response.json();
 }
 
 async function getAll(storeName) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readonly');
-    const req = tx.objectStore(storeName).getAll();
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+  // PocketBase возвращает до 500 записей за раз (по умолчанию 30). Запрашиваем 500.
+  const data = await apiFetch(`collections/${storeName}/records?perPage=500`);
+  return data.items;
 }
 
 async function put(storeName, obj) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    const req = tx.objectStore(storeName).put(obj);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+  // PocketBase использует свои ID. Если obj.id начинается с 'task_' или 'part_', значит это новая запись.
+  const isNew = !obj.id || obj.id.toString().includes('_'); 
+  
+  // Очищаем объект от несистемных полей, если нужно (но PocketBase проигнорирует лишние)
+  const payload = { ...obj };
+  delete payload.id;
+  delete payload.collectionId;
+  delete payload.collectionName;
+  delete payload.created;
+  delete payload.updated;
+
+  if (isNew) {
+    const data = await apiFetch(`collections/${storeName}/records`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    return data.id; // Возвращаем новый ID
+  } else {
+    await apiFetch(`collections/${storeName}/records/${obj.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+    return obj.id;
+  }
 }
 
 async function deleteItem(storeName, id) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    const req = tx.objectStore(storeName).delete(id);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error);
+  await apiFetch(`collections/${storeName}/records/${id}`, {
+    method: 'DELETE'
   });
 }
 
 async function getTasksByMachine(machineId) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('tasks', 'readonly');
-    const index = tx.objectStore('tasks').index('machineId');
-    const req = index.getAll(machineId);
-    req.onsuccess = () => {
-      const tasks = req.result.sort((a, b) => a.pos - b.pos);
-      resolve(tasks);
-    };
-    req.onerror = () => reject(req.error);
-  });
+  // Фильтрация и сортировка прямо на сервере
+  const filter = encodeURIComponent(`machineId="${machineId}"`);
+  const sort = encodeURIComponent('pos');
+  const data = await apiFetch(`collections/tasks/records?filter=(${filter})&sort=${sort}&perPage=500`);
+  return data.items;
 }
 
 async function seedDB() {
+  // Проверяем, есть ли станки. Если база пустая (первый запуск), создаем 11 станков.
   const machines = await getAll('machines');
   if (machines.length === 0) {
     for (const m of MACHINES_SEED) {
@@ -108,3 +130,6 @@ async function seedDB() {
     }
   }
 }
+
+// --- ФУНКЦИИ ДЛЯ ЛОКАЛЬНОГО РЕЖИМА (Заглушки, если IS_LOCAL_MODE = false) ---
+function openDB() { return Promise.resolve(); }
