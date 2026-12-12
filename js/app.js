@@ -18,16 +18,12 @@ const state = {
   dataSubTab: 'parts'
 };
 
-// --- АВТООБНОВЛЕНИЕ ПРИ ИЗМЕНЕНИЯХ С ДРУГИХ УСТРОЙСТВ ---
 let pendingRefresh = false;
 let refreshTimeout = null;
 
 function shouldSkipAutoRefresh() {
-  // На страницах редактирования/создания - не обновляем
   if (location.hash.match(/\/(edit)$/) || location.hash.includes('/new')) return true;
-  // При открытом модальном окне - не обновляем
   if (document.querySelector('.modal-overlay')) return true;
-  // При вводе текста в поле - не обновляем
   const active = document.activeElement;
   if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && active.value) return true;
   return false;
@@ -54,29 +50,6 @@ function normalizeOrderNo(input) {
   if (parts.length > 0) parts[0] = parts[0].replace(/^0+(?=\d)/, '');
   let warning = (parts.length !== 2 || parts[1].length !== 2) ? 'Год должен быть 2-значным' : null;
   return { value: parts.join('.'), warning };
-}
-
-function compressImage(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const max_size = 800;
-        let width = img.width, height = img.height;
-        if (width > height) { if (width > max_size) { height *= max_size / width; width = max_size; } }
-        else { if (height > max_size) { width *= max_size / height; height = max_size; } }
-        canvas.width = width; canvas.height = height;
-        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.7));
-      };
-      img.onerror = reject;
-      img.src = e.target.result;
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
 }
 
 function showToast(msg, actionText = null, actionCallback = null) {
@@ -115,12 +88,8 @@ function openModal(title, contentHTML, confirmText, onSubmit) {
   const close = () => { 
     overlay.classList.remove('show'); 
     setTimeout(() => overlay.remove(), 200);
-    // Если за время работы модала пришли изменения с сервера - применяем их после закрытия
     setTimeout(() => {
-      if (pendingRefresh && !document.querySelector('.modal-overlay')) {
-        pendingRefresh = false;
-        render();
-      }
+      if (pendingRefresh && !document.querySelector('.modal-overlay')) { pendingRefresh = false; render(); }
     }, 250);
   };
   overlay.querySelector('#btn-cancel').onclick = close;
@@ -275,7 +244,7 @@ const screens = {
           if (isNaN(total) || total < 1) { showToast('Количество > 0'); return false; }
           if (addToDB && !selectedPartId) {
             try {
-              const newPartId = await put('parts', { name: partName, note: '', toolingIds: [], machineIds: [id], photo: '' });
+              const newPartId = await put('parts', { name: partName, note: '', toolingIds: [], machineIds: [id] });
               selectedPartId = newPartId;
             } catch (e) { showToast('Ошибка создания детали: ' + e.message); return false; }
           }
@@ -325,7 +294,7 @@ const screens = {
           const task = state.currentMachineTasks.find(t => t.id === btn.dataset.id);
           const remaining = task.total - task.done;
           const today = formatDate(new Date());
-          let completedPhoto = null;
+          let completedPhotoFile = null;
           openModal('Выполнено?', `
             <div style="margin-bottom:12px; font-size:15px; color:var(--text-muted)">Заказ ${task.orderNo} · ${task.partName}<br>Осталось: <strong style="color:var(--warn)">${remaining}</strong> (всего ${task.total})</div>
             <div class="form-group"><label>Сколько сделано</label><input type="number" name="qty" value="${remaining}"></div>
@@ -348,10 +317,13 @@ const screens = {
               type: 'done', machineId: id,
               machineSnapshot: `${state.machines.find(x => x.id === id).number}. ${state.machines.find(x => x.id === id).model}`,
               orderNo: task.orderNo, partName: task.partName, total: task.total, qty, eventDate,
-              isUrgent: task.isUrgent, isSetup: task.isSetup, note: historyNote, photo: completedPhoto,
+              isUrgent: task.isUrgent, isSetup: task.isSetup, note: historyNote,
               linkedTaskId: task.id, status: 'active'
             };
-            try { await put('history', historyRecord); } catch(e) { showToast('Ошибка: ' + e.message); return false; }
+            try {
+              const histId = await put('history', historyRecord);
+              if (completedPhotoFile) await uploadFile('history', histId, 'photo', completedPhotoFile);
+            } catch(e) { showToast('Ошибка: ' + e.message); return false; }
             const originalTask = { ...task };
             const fullDone = (task.done + qty) >= task.total;
             try {
@@ -359,22 +331,16 @@ const screens = {
               else { task.done += qty; await put('tasks', task); }
             } catch(e) { showToast('Ошибка обновления: ' + e.message); return false; }
             render();
-            showToast(`✓ Сделано ${qty}`, 'Отменить', async () => {
-              try {
-                await deleteItem('history', historyRecord.id);
-                if (!fullDone) { try { await deleteItem('tasks', originalTask.id); } catch(e) {} }
-                const restored = { machineId: originalTask.machineId, pos: originalTask.pos, orderNo: originalTask.orderNo, partName: originalTask.partName, total: originalTask.total, done: originalTask.done, isUrgent: originalTask.isUrgent, isSetup: originalTask.isSetup, note: originalTask.note, partId: originalTask.partId };
-                await put('tasks', restored);
-                render();
-              } catch(e) { showToast('Не удалось отменить: ' + e.message); }
-            });
             return true;
           });
           setTimeout(() => {
             document.getElementById('btn-upload-complete-photo').onclick = () => document.getElementById('complete-photo-input').click();
-            document.getElementById('complete-photo-input').onchange = async (e) => {
+            document.getElementById('complete-photo-input').onchange = (e) => {
               const file = e.target.files[0]; if (!file) return;
-              try { showToast('Обработка...'); completedPhoto = await compressImage(file); document.getElementById('complete-photo-img').src = completedPhoto; document.getElementById('complete-photo-preview').style.display = 'block'; } catch(err) { showToast('Ошибка'); }
+              completedPhotoFile = file;
+              const objectUrl = URL.createObjectURL(file);
+              document.getElementById('complete-photo-img').src = objectUrl;
+              document.getElementById('complete-photo-preview').style.display = 'block';
             };
           }, 100);
         };
@@ -497,7 +463,7 @@ const screens = {
             ${list.length === 0 ? '<div class="placeholder">Справочник пуст</div>' : ''}
             ${list.map(p => `<div class="list-item" onclick="location.hash='#/part/${p.id}'">
               <div style="display:flex; align-items:center; gap:12px;">
-                ${p.photo ? `<img src="${p.photo}" style="width:40px; height:40px; object-fit:cover; border-radius:6px;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px;"></div>'}
+                ${p.photo ? `<img src="${getFileUrl('parts', p.id, p.photo)}" style="width:40px; height:40px; object-fit:cover; border-radius:6px;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px;"></div>'}
                 <div><div class="list-item-title">${p.name}</div>
                 <div class="list-item-subtitle">Оснасток: ${p.toolingIds?.length || 0} · Станков: ${p.machineIds?.length || 0}</div></div>
               </div><div>›</div></div>`).join('')}
@@ -509,7 +475,7 @@ const screens = {
             ${list.length === 0 ? '<div class="placeholder">Справочник пуст</div>' : ''}
             ${list.map(t => `<div class="list-item" onclick="location.hash='#/tooling/${t.id}'">
               <div style="display:flex; align-items:center; gap:12px;">
-                ${t.photo ? `<img src="${t.photo}" style="width:40px; height:40px; object-fit:cover; border-radius:6px;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px;"></div>'}
+                ${t.photo ? `<img src="${getFileUrl('toolings', t.id, t.photo)}" style="width:40px; height:40px; object-fit:cover; border-radius:6px;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px;"></div>'}
                 <div><div class="list-item-title">${t.code}</div>
                 <div class="list-item-subtitle">${t.name || 'Без названия'}</div></div>
               </div><div>›</div></div>`).join('')}
@@ -599,7 +565,7 @@ const screens = {
         const tLinks = (part.toolingIds || []).map(tid => { const t = state.toolings.find(x => x.id === tid); return t ? `<a href="#/tooling/${t.id}" style="color:var(--accent); text-decoration:underline;">${t.code}</a>` : null; }).filter(Boolean).join(', ');
         const mNames = (part.machineIds || []).map(mid => { const m = state.machines.find(x => x.id === mid); return m ? `${m.number}. ${m.model}` : null; }).filter(Boolean).join(', ');
         return `<div class="card" style="margin-top:0;">
-          ${part.photo ? `<img src="${part.photo}" class="photo-preview">` : ''}
+          ${part.photo ? `<img src="${getFileUrl('parts', part.id, part.photo)}" class="photo-preview">` : ''}
           <h2 style="margin-bottom:16px;">${part.name}</h2>
           <div class="form-group"><label>Заметка</label><div style="padding:12px; background:var(--bg); border-radius:8px; min-height:44px;">${part.note || '<span style="color:var(--text-muted)">Нет</span>'}</div></div>
           <div class="form-group"><label>Оснастка</label><div style="padding:12px; background:var(--bg); border-radius:8px;">${tLinks || '<span style="color:var(--text-muted)">Не привязана</span>'}</div></div>
@@ -616,7 +582,7 @@ const screens = {
       return `<div class="card" style="margin-top:0;">
         <div class="form-group">
           <label>Фото детали</label>
-          ${part.photo ? `<img src="${part.photo}" class="photo-preview" id="photo-img">` : `<div class="photo-preview" id="photo-img" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет фото</div>`}
+          ${part.photo ? `<img src="${getFileUrl('parts', part.id, part.photo)}" class="photo-preview" id="photo-img">` : `<div class="photo-preview" id="photo-img" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет фото</div>`}
           <input type="file" id="part-photo-input" accept="image/*" style="display:none;">
           <button type="button" class="btn btn-secondary" id="btn-upload-part-photo" style="margin-top:10px;">Выбрать фото / Снимок</button>
         </div>
@@ -682,16 +648,16 @@ const screens = {
         };
         return;
       }
-      let newPhotoBase64 = null;
+      let newPhotoFile = null;
       let currentToolingIds = part.toolingIds ? [...part.toolingIds] : [];
       document.getElementById('btn-upload-part-photo').onclick = () => document.getElementById('part-photo-input').click();
-      document.getElementById('part-photo-input').onchange = async (e) => {
+      document.getElementById('part-photo-input').onchange = (e) => {
         const file = e.target.files[0]; if (!file) return;
-        try { showToast('Обработка...'); newPhotoBase64 = await compressImage(file);
-          const imgEl = document.getElementById('photo-img');
-          if (imgEl.tagName === 'IMG') imgEl.src = newPhotoBase64;
-          else { const newImg = document.createElement('img'); newImg.src = newPhotoBase64; newImg.className = 'photo-preview'; newImg.id = 'photo-img'; imgEl.replaceWith(newImg); }
-        } catch(err) { showToast('Ошибка'); }
+        newPhotoFile = file;
+        const objectUrl = URL.createObjectURL(file);
+        const imgEl = document.getElementById('photo-img');
+        if (imgEl.tagName === 'IMG') imgEl.src = objectUrl;
+        else { const newImg = document.createElement('img'); newImg.src = objectUrl; newImg.className = 'photo-preview'; newImg.id = 'photo-img'; imgEl.replaceWith(newImg); }
       };
       document.querySelectorAll('#part-machines .tag-checkbox').forEach(cb => {
         cb.onchange = () => cb.parentElement.classList.toggle('active', cb.checked);
@@ -721,12 +687,11 @@ const screens = {
         if (newToolingCode) {
           let existingTool = state.toolings.find(t => t.code.toLowerCase() === newToolingCode.toLowerCase());
           if (existingTool) { if (!currentToolingIds.includes(existingTool.id)) currentToolingIds.push(existingTool.id); }
-          else { const newToolingId = await put('toolings', { code: newToolingCode, name: '', note: '', photo: '' }); currentToolingIds.push(newToolingId); }
+          else { const newToolingId = await put('toolings', { code: newToolingCode, name: '', note: '' }); currentToolingIds.push(newToolingId); }
         }
-        let finalPhoto = isNew ? '' : (state.parts.find(p => p.id === id)?.photo || '');
-        if (newPhotoBase64 !== null) finalPhoto = newPhotoBase64;
-        if (isNew) await put('parts', { name, note, toolingIds: currentToolingIds, machineIds, photo: finalPhoto });
-        else await put('parts', { id, name, note, toolingIds: currentToolingIds, machineIds, photo: finalPhoto });
+        let recordId = isNew ? await put('parts', { name, note, toolingIds: currentToolingIds, machineIds }) : id;
+        if (!isNew) await put('parts', { id, name, note, toolingIds: currentToolingIds, machineIds });
+        if (newPhotoFile) await uploadFile('parts', recordId, 'photo', newPhotoFile);
         showToast('Сохранено'); location.hash = '#/data';
       };
     }
@@ -740,7 +705,7 @@ const screens = {
       if (!tool) return '<div class="placeholder">Оснастка не найдена</div>';
       if (!isEdit) {
         return `<div class="card" style="margin-top:0;">
-          ${tool.photo ? `<img src="${tool.photo}" class="photo-preview">` : '<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет фото</div>'}
+          ${tool.photo ? `<img src="${getFileUrl('toolings', tool.id, tool.photo)}" class="photo-preview">` : '<div class="photo-preview" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет фото</div>'}
           <h2 style="margin-bottom:16px;">${tool.code}</h2>
           <div class="form-group"><label>Название</label><div style="padding:12px; background:var(--bg); border-radius:8px;">${tool.name || '<span style="color:var(--text-muted)">Нет</span>'}</div></div>
           <div class="form-group"><label>Заметка</label><div style="padding:12px; background:var(--bg); border-radius:8px; min-height:44px;">${tool.note || '<span style="color:var(--text-muted)">Нет</span>'}</div></div>
@@ -753,7 +718,7 @@ const screens = {
       return `<div class="card" style="margin-top:0;">
         <div class="form-group">
           <label>Фото</label>
-          ${tool.photo ? `<img src="${tool.photo}" class="photo-preview" id="photo-img">` : `<div class="photo-preview" id="photo-img" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет фото</div>`}
+          ${tool.photo ? `<img src="${getFileUrl('toolings', tool.id, tool.photo)}" class="photo-preview" id="photo-img">` : `<div class="photo-preview" id="photo-img" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет фото</div>`}
           <input type="file" id="tool-photo-input" accept="image/*" style="display:none;">
           <button type="button" class="btn btn-secondary" id="btn-upload-photo" style="margin-top:10px;">Выбрать фото / Снимок</button>
         </div>
@@ -776,25 +741,24 @@ const screens = {
         };
         return;
       }
-      let newPhotoBase64 = null;
+      let newPhotoFile = null;
       document.getElementById('btn-upload-photo').onclick = () => document.getElementById('tool-photo-input').click();
-      document.getElementById('tool-photo-input').onchange = async (e) => {
+      document.getElementById('tool-photo-input').onchange = (e) => {
         const file = e.target.files[0]; if (!file) return;
-        try { showToast('Обработка...'); newPhotoBase64 = await compressImage(file);
-          const imgEl = document.getElementById('photo-img');
-          if (imgEl.tagName === 'IMG') imgEl.src = newPhotoBase64;
-          else { const newImg = document.createElement('img'); newImg.src = newPhotoBase64; newImg.className = 'photo-preview'; newImg.id = 'photo-img'; imgEl.replaceWith(newImg); }
-        } catch(err) { showToast('Ошибка'); }
+        newPhotoFile = file;
+        const objectUrl = URL.createObjectURL(file);
+        const imgEl = document.getElementById('photo-img');
+        if (imgEl.tagName === 'IMG') imgEl.src = objectUrl;
+        else { const newImg = document.createElement('img'); newImg.src = objectUrl; newImg.className = 'photo-preview'; newImg.id = 'photo-img'; imgEl.replaceWith(newImg); }
       };
       document.getElementById('btn-save-tool').onclick = async () => {
         const code = document.getElementById('tool-code').value.trim();
         if (!code) { showToast('Введите шифр'); return; }
         const name = document.getElementById('tool-name').value.trim();
         const note = document.getElementById('tool-note').value.trim();
-        let finalPhoto = isNew ? '' : (state.toolings.find(t => t.id === id)?.photo || '');
-        if (newPhotoBase64 !== null) finalPhoto = newPhotoBase64;
-        if (isNew) await put('toolings', { code, name, note, photo: finalPhoto });
-        else await put('toolings', { id, code, name, note, photo: finalPhoto });
+        let recordId = isNew ? await put('toolings', { code, name, note }) : id;
+        if (!isNew) await put('toolings', { id, code, name, note });
+        if (newPhotoFile) await uploadFile('toolings', recordId, 'photo', newPhotoFile);
         showToast('Сохранено'); location.hash = '#/data';
       };
     }
@@ -809,8 +773,8 @@ const screens = {
       if (!isEdit) {
         return `<div class="card" style="margin-top:0;">
           <h2 style="margin-bottom:16px;">${note.title || 'Без названия'}</h2>
-          ${note.photo1 ? `<img src="${note.photo1}" class="note-photo">` : ''}
-          ${note.photo2 ? `<img src="${note.photo2}" class="note-photo">` : ''}
+          ${note.photo1 ? `<img src="${getFileUrl('notes', note.id, note.photo1)}" class="note-photo">` : ''}
+          ${note.photo2 ? `<img src="${getFileUrl('notes', note.id, note.photo2)}" class="note-photo">` : ''}
           <div style="font-size:16px; white-space:pre-wrap; margin-bottom:20px;">${note.content || ''}</div>
           <div class="modal-actions" style="margin-top:20px;">
             <button type="button" class="btn btn-primary" onclick="location.hash='#/note/${note.id}/edit'">✏️ Редактировать</button>
@@ -823,13 +787,13 @@ const screens = {
         <div class="form-group"><label>Текст</label><textarea id="note-content" rows="6">${note.content || ''}</textarea></div>
         <div class="form-group">
           <label>Фото 1</label>
-          ${note.photo1 ? `<img src="${note.photo1}" class="note-photo" id="photo1-img">` : `<div class="photo-preview" id="photo1-img" style="height:100px;display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет</div>`}
+          ${note.photo1 ? `<img src="${getFileUrl('notes', note.id, note.photo1)}" class="note-photo" id="photo1-img">` : `<div class="photo-preview" id="photo1-img" style="height:100px;display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет</div>`}
           <input type="file" id="note-photo1-input" accept="image/*" style="display:none;">
           <button type="button" class="btn btn-secondary" id="btn-upload-note1" style="margin-top:5px;">Загрузить фото 1</button>
         </div>
         <div class="form-group">
           <label>Фото 2</label>
-          ${note.photo2 ? `<img src="${note.photo2}" class="note-photo" id="photo2-img">` : `<div class="photo-preview" id="photo2-img" style="height:100px;display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет</div>`}
+          ${note.photo2 ? `<img src="${getFileUrl('notes', note.id, note.photo2)}" class="note-photo" id="photo2-img">` : `<div class="photo-preview" id="photo2-img" style="height:100px;display:flex;align-items:center;justify-content:center;color:var(--text-muted)">Нет</div>`}
           <input type="file" id="note-photo2-input" accept="image/*" style="display:none;">
           <button type="button" class="btn btn-secondary" id="btn-upload-note2" style="margin-top:5px;">Загрузить фото 2</button>
         </div>
@@ -849,29 +813,28 @@ const screens = {
         };
         return;
       }
-      let newPhoto1 = null, newPhoto2 = null;
-      const note = isNew ? {} : state.notes.find(n => n.id === id);
+      let newPhoto1File = null, newPhoto2File = null;
       const setupUpload = (btnId, inputId, imgId, setter) => {
         document.getElementById(btnId).onclick = () => document.getElementById(inputId).click();
-        document.getElementById(inputId).onchange = async (e) => {
+        document.getElementById(inputId).onchange = (e) => {
           const file = e.target.files[0]; if (!file) return;
-          try { showToast('Обработка...'); const b64 = await compressImage(file); setter(b64);
-            const imgEl = document.getElementById(imgId);
-            if (imgEl.tagName === 'IMG') imgEl.src = b64;
-            else { const newImg = document.createElement('img'); newImg.src = b64; newImg.className = 'note-photo'; newImg.id = imgId; imgEl.replaceWith(newImg); }
-          } catch(err) { showToast('Ошибка'); }
+          setter(file);
+          const objectUrl = URL.createObjectURL(file);
+          const imgEl = document.getElementById(imgId);
+          if (imgEl.tagName === 'IMG') imgEl.src = objectUrl;
+          else { const newImg = document.createElement('img'); newImg.src = objectUrl; newImg.className = 'note-photo'; newImg.id = imgId; imgEl.replaceWith(newImg); }
         };
       };
-      setupUpload('btn-upload-note1', 'note-photo1-input', 'photo1-img', (b64) => newPhoto1 = b64);
-      setupUpload('btn-upload-note2', 'note-photo2-input', 'photo2-img', (b64) => newPhoto2 = b64);
+      setupUpload('btn-upload-note1', 'note-photo1-input', 'photo1-img', (f) => newPhoto1File = f);
+      setupUpload('btn-upload-note2', 'note-photo2-input', 'photo2-img', (f) => newPhoto2File = f);
       document.getElementById('btn-save-note').onclick = async () => {
         const title = document.getElementById('note-title').value.trim();
         if (!title) { showToast('Введите заголовок'); return; }
         const content = document.getElementById('note-content').value.trim();
-        let finalPhoto1 = isNew ? '' : (note.photo1 || ''); if (newPhoto1 !== null) finalPhoto1 = newPhoto1;
-        let finalPhoto2 = isNew ? '' : (note.photo2 || ''); if (newPhoto2 !== null) finalPhoto2 = newPhoto2;
-        if (isNew) await put('notes', { title, content, photo1: finalPhoto1, photo2: finalPhoto2 });
-        else await put('notes', { id, title, content, photo1: finalPhoto1, photo2: finalPhoto2 });
+        let recordId = isNew ? await put('notes', { title, content }) : id;
+        if (!isNew) await put('notes', { id, title, content });
+        if (newPhoto1File) await uploadFile('notes', recordId, 'photo1', newPhoto1File);
+        if (newPhoto2File) await uploadFile('notes', recordId, 'photo2', newPhoto2File);
         showToast('Сохранено'); location.hash = '#/data';
       };
     }
@@ -903,7 +866,7 @@ const screens = {
             <div class="history-part">${h.partName} ${h.isUrgent ? '🚨' : ''} ${h.isSetup ? '🛠️' : ''}</div>
             <div class="history-qty ${isCancel ? 'cancel' : ''}">${isCancel ? '✕ Отменено (остаток ' + h.qty + ')' : '✓ Сделано ' + h.qty + ' из ' + h.total}</div>
             ${h.note ? `<div style="font-size:13px; font-style:italic; color:var(--text-muted); margin-top:4px;">📝 ${h.note}</div>` : ''}
-            ${h.photo ? `<img src="${h.photo}" style="max-width:100%; max-height:200px; border-radius:8px; margin-top:8px; object-fit:contain;">` : ''}
+            ${h.photo ? `<img src="${getFileUrl('history', h.id, h.photo)}" style="max-width:100%; max-height:200px; border-radius:8px; margin-top:8px; object-fit:contain;">` : ''}
             <div class="history-actions"><button class="btn-small btn-return" data-id="${h.id}">${isCancel ? 'Возобновить' : 'Вернуть'}</button></div>
           </div>`;
         }).join('');
@@ -960,7 +923,7 @@ const screens = {
         <h3>Экспорт</h3>
         <button class="btn-block" id="btn-export-excel">📊 Excel (всё время)</button>
       </div>
-      <div class="placeholder" style="padding:20px 0;">Версия 3.3 · Realtime</div>`;
+      <div class="placeholder" style="padding:20px 0;">Версия 3.4 · Файлы</div>`;
     },
     afterRender: () => {
       document.querySelectorAll('input[name="theme"]').forEach((r) => {
@@ -1070,12 +1033,8 @@ document.getElementById('tabbar').addEventListener('click', (e) => {
 async function init() {
   if (!location.hash) history.replaceState(null, '', '#/overview');
   await render();
-  
-  // Запускаем Realtime только если есть токен
   if (getToken()) {
-    startRealtime((collection, action, record) => {
-      scheduleRefresh();
-    });
+    startRealtime((collection, action, record) => { scheduleRefresh(); });
   }
 }
 
