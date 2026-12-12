@@ -463,7 +463,7 @@ const screens = {
             ${list.length === 0 ? '<div class="placeholder">Справочник пуст</div>' : ''}
             ${list.map(p => `<div class="list-item" onclick="location.hash='#/part/${p.id}'">
               <div style="display:flex; align-items:center; gap:12px;">
-                ${p.photo ? `<img src="${getFileUrl('parts', p.id, p.photo)}" style="width:40px; height:40px; object-fit:cover; border-radius:6px;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px;"></div>'}
+                ${p.photo ? `<img src="${getFileUrl('parts', p.id, p.photo)}" class="list-thumb" style="width:40px; height:40px; object-fit:cover; border-radius:6px; cursor:zoom-in;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px; flex-shrink:0;"></div>'}
                 <div><div class="list-item-title">${p.name}</div>
                 <div class="list-item-subtitle">Оснасток: ${p.toolingIds?.length || 0} · Станков: ${p.machineIds?.length || 0}</div></div>
               </div><div>›</div></div>`).join('')}
@@ -475,7 +475,7 @@ const screens = {
             ${list.length === 0 ? '<div class="placeholder">Справочник пуст</div>' : ''}
             ${list.map(t => `<div class="list-item" onclick="location.hash='#/tooling/${t.id}'">
               <div style="display:flex; align-items:center; gap:12px;">
-                ${t.photo ? `<img src="${getFileUrl('toolings', t.id, t.photo)}" style="width:40px; height:40px; object-fit:cover; border-radius:6px;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px;"></div>'}
+                ${t.photo ? `<img src="${getFileUrl('toolings', t.id, t.photo)}" class="list-thumb" style="width:40px; height:40px; object-fit:cover; border-radius:6px; cursor:zoom-in;">` : '<div style="width:40px; height:40px; background:var(--border); border-radius:6px; flex-shrink:0;"></div>'}
                 <div><div class="list-item-title">${t.code}</div>
                 <div class="list-item-subtitle">${t.name || 'Без названия'}</div></div>
               </div><div>›</div></div>`).join('')}
@@ -923,7 +923,7 @@ const screens = {
         <h3>Экспорт</h3>
         <button class="btn-block" id="btn-export-excel">📊 Excel (всё время)</button>
       </div>
-      <div class="placeholder" style="padding:20px 0;">Версия 3.4 · Файлы</div>`;
+      <div class="placeholder" style="padding:20px 0;">Версия 3.5 · Миниатюры</div>`;
     },
     afterRender: () => {
       document.querySelectorAll('input[name="theme"]').forEach((r) => {
@@ -1038,8 +1038,7 @@ async function init() {
   }
 }
 
-
-// --- LIGHTBOX: увеличение фото по тапу ---
+// --- LIGHTBOX: увеличение фото ---
 function openLightbox(src) {
   const overlay = document.createElement('div');
   overlay.className = 'lightbox-overlay';
@@ -1052,11 +1051,20 @@ function openLightbox(src) {
 document.addEventListener('click', (e) => {
   const target = e.target;
   if (target.tagName !== 'IMG') return;
-  // Не увеличиваем иконки в списках (маленькие превью 40x40) и иконки интерфейса
   if (target.closest('#tabbar') || target.closest('#app-header')) return;
-  // Пропускаем маленькие превью в списках (40px) — они и так мелкие, лучше сразу открыть деталь
+  
+  // Миниатюры в списках — открывают лайтбокс, не переходя в карточку
+  if (target.classList.contains('list-thumb')) {
+    e.preventDefault();
+    e.stopPropagation();
+    openLightbox(target.src);
+    return;
+  }
+  
+  // Мелкие иконки — пропускаем
   if (target.width && target.width < 60) return;
-  // Проверяем, что это фото в контенте приложения или в модальном окне
+  
+  // Крупные фото — открываем лайтбокс
   if (target.closest('#app-main') || target.closest('.modal-overlay')) {
     e.preventDefault();
     e.stopPropagation();
