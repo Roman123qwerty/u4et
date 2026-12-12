@@ -18,6 +18,31 @@ const state = {
   dataSubTab: 'parts'
 };
 
+// --- АВТООБНОВЛЕНИЕ ПРИ ИЗМЕНЕНИЯХ С ДРУГИХ УСТРОЙСТВ ---
+let pendingRefresh = false;
+let refreshTimeout = null;
+
+function shouldSkipAutoRefresh() {
+  // На страницах редактирования/создания - не обновляем
+  if (location.hash.match(/\/(edit)$/) || location.hash.includes('/new')) return true;
+  // При открытом модальном окне - не обновляем
+  if (document.querySelector('.modal-overlay')) return true;
+  // При вводе текста в поле - не обновляем
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && active.value) return true;
+  return false;
+}
+
+function scheduleRefresh() {
+  if (shouldSkipAutoRefresh()) { pendingRefresh = true; return; }
+  if (refreshTimeout) clearTimeout(refreshTimeout);
+  refreshTimeout = setTimeout(async () => {
+    refreshTimeout = null;
+    pendingRefresh = false;
+    await render();
+  }, 800);
+}
+
 function formatDate(d) {
   const pad = (n) => n.toString().padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
@@ -87,7 +112,17 @@ function openModal(title, contentHTML, confirmText, onSubmit) {
     </div>`;
   document.body.appendChild(overlay);
   setTimeout(() => overlay.classList.add('show'), 10);
-  const close = () => { overlay.classList.remove('show'); setTimeout(() => overlay.remove(), 200); };
+  const close = () => { 
+    overlay.classList.remove('show'); 
+    setTimeout(() => overlay.remove(), 200);
+    // Если за время работы модала пришли изменения с сервера - применяем их после закрытия
+    setTimeout(() => {
+      if (pendingRefresh && !document.querySelector('.modal-overlay')) {
+        pendingRefresh = false;
+        render();
+      }
+    }, 250);
+  };
   overlay.querySelector('#btn-cancel').onclick = close;
   overlay.querySelector('#modal-form').onsubmit = async (e) => {
     e.preventDefault();
@@ -238,7 +273,6 @@ const screens = {
           const addToDB = form.addToDB ? form.addToDB.checked : false;
           if (!orderNo || !partName) { showToast('Заполните заказ и деталь'); return false; }
           if (isNaN(total) || total < 1) { showToast('Количество > 0'); return false; }
-          
           if (addToDB && !selectedPartId) {
             try {
               const newPartId = await put('parts', { name: partName, note: '', toolingIds: [], machineIds: [id], photo: '' });
@@ -926,7 +960,7 @@ const screens = {
         <h3>Экспорт</h3>
         <button class="btn-block" id="btn-export-excel">📊 Excel (всё время)</button>
       </div>
-      <div class="placeholder" style="padding:20px 0;">Версия 3.2 · Облачная БД</div>`;
+      <div class="placeholder" style="padding:20px 0;">Версия 3.3 · Realtime</div>`;
     },
     afterRender: () => {
       document.querySelectorAll('input[name="theme"]').forEach((r) => {
@@ -1036,6 +1070,13 @@ document.getElementById('tabbar').addEventListener('click', (e) => {
 async function init() {
   if (!location.hash) history.replaceState(null, '', '#/overview');
   await render();
+  
+  // Запускаем Realtime только если есть токен
+  if (getToken()) {
+    startRealtime((collection, action, record) => {
+      scheduleRefresh();
+    });
+  }
 }
 
 init();
