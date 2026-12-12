@@ -1038,7 +1038,6 @@ async function init() {
   }
 }
 
-init();
 
 // --- LIGHTBOX: увеличение фото по тапу ---
 function openLightbox(src) {
@@ -1064,3 +1063,5 @@ document.addEventListener('click', (e) => {
     openLightbox(target.src);
   }
 }, true);
+
+init();
