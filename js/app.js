@@ -1039,3 +1039,28 @@ async function init() {
 }
 
 init();
+
+// --- LIGHTBOX: увеличение фото по тапу ---
+function openLightbox(src) {
+  const overlay = document.createElement('div');
+  overlay.className = 'lightbox-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.92);z-index:9999;display:flex;align-items:center;justify-content:center;padding:10px;cursor:zoom-out;';
+  overlay.innerHTML = `<img src="${src}" style="max-width:100%;max-height:100%;object-fit:contain;border-radius:4px;">`;
+  overlay.onclick = () => overlay.remove();
+  document.body.appendChild(overlay);
+}
+
+document.addEventListener('click', (e) => {
+  const target = e.target;
+  if (target.tagName !== 'IMG') return;
+  // Не увеличиваем иконки в списках (маленькие превью 40x40) и иконки интерфейса
+  if (target.closest('#tabbar') || target.closest('#app-header')) return;
+  // Пропускаем маленькие превью в списках (40px) — они и так мелкие, лучше сразу открыть деталь
+  if (target.width && target.width < 60) return;
+  // Проверяем, что это фото в контенте приложения или в модальном окне
+  if (target.closest('#app-main') || target.closest('.modal-overlay')) {
+    e.preventDefault();
+    e.stopPropagation();
+    openLightbox(target.src);
+  }
+}, true);
