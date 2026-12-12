@@ -37,6 +37,7 @@ function getToken() {
 }
 
 function logoutUser() {
+  stopRealtime();
   localStorage.removeItem('pb_token');
   localStorage.removeItem('pb_user');
   location.reload();
@@ -82,7 +83,7 @@ async function put(storeName, obj) {
       method: 'POST',
       body: JSON.stringify(payload)
     });
-    obj.id = data.id; // Возвращаем ID в исходный объект (важно!)
+    obj.id = data.id;
     return data.id;
   } else {
     await apiFetch(`collections/${storeName}/records/${obj.id}`, {
@@ -107,14 +108,68 @@ async function getTasksByMachine(machineId) {
 async function seedDB() {
   try {
     const machines = await getAll('machines');
-    if (machines.length === 0) {
-      for (const m of MACHINES_SEED) {
-        await put('machines', m);
-      }
+    for (const m of MACHINES_SEED) {
+      const exists = machines.some(dbMachine => dbMachine.number === m.number || dbMachine.model === m.model);
+      if (!exists) await put('machines', m);
     }
   } catch (e) {
     console.warn('seedDB skipped:', e.message);
   }
+}
+
+// --- REALTIME (Server-Sent Events) ---
+let realtimeSource = null;
+let realtimeReconnectTimer = null;
+const REALTIME_COLLECTIONS = ['tasks', 'history', 'machines', 'parts', 'toolings', 'notes'];
+
+async function startRealtime(onEvent) {
+  stopRealtime();
+  
+  const token = getToken();
+  if (!token) return;
+  
+  try {
+    const response = await fetch(`${DB_URL}/api/realtime`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': token
+      },
+      body: JSON.stringify({ subscriptions: REALTIME_COLLECTIONS })
+    });
+    
+    if (!response.ok) {
+      console.warn('Realtime subscribe failed:', response.status);
+      return;
+    }
+    
+    const { clientId } = await response.json();
+    realtimeSource = new EventSource(`${DB_URL}/api/realtime?clientId=${clientId}`);
+    
+    REALTIME_COLLECTIONS.forEach(col => {
+      realtimeSource.addEventListener(col, (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          onEvent(col, data.action, data.record);
+        } catch (err) { /* ignore */ }
+      });
+    });
+    
+    realtimeSource.onerror = () => {
+      realtimeSource.close();
+      realtimeSource = null;
+      if (realtimeReconnectTimer) clearTimeout(realtimeReconnectTimer);
+      realtimeReconnectTimer = setTimeout(() => startRealtime(onEvent), 5000);
+    };
+  } catch (e) {
+    if (realtimeReconnectTimer) clearTimeout(realtimeReconnectTimer);
+    realtimeReconnectTimer = setTimeout(() => startRealtime(onEvent), 5000);
+  }
+}
+
+function stopRealtime() {
+  if (realtimeSource) { realtimeSource.close(); realtimeSource = null; }
+  if (realtimeReconnectTimer) { clearTimeout(realtimeReconnectTimer); realtimeReconnectTimer = null; }
 }
 
 function openDB() { return Promise.resolve(); }
