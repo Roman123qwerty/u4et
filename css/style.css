@@ -71,7 +71,10 @@ body {
 .overview-task {
   background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
   padding: 8px 10px; margin-bottom: 6px; font-size: 13px;
+  cursor: pointer;
+  transition: background 0.15s;
 }
+.overview-task:active { background: var(--border); }
 .overview-task.is-urgent { border-color: var(--danger); border-width: 2px; }
 .overview-task.is-setup { border-color: var(--ok); border-width: 2px; }
 .overview-task.is-urgent.is-setup {
@@ -158,7 +161,6 @@ body {
 .tag.active { background: var(--accent); color: #fff; }
 .tag-checkbox { display: none; }
 
-/* Заметки (Инструкции) */
 .note-photo { width: 100%; border-radius: 8px; margin-bottom: 8px; object-fit: contain; max-height: 300px; background: var(--bg); }
 
 /* Автодополнение */
@@ -202,13 +204,13 @@ body {
   position: fixed; inset: 0; background: rgba(0,0,0,0.5);
   z-index: 100; display: flex; align-items: center; justify-content: center;
   padding: 20px; opacity: 0; transition: opacity 0.2s;
-  overflow-y: auto; /* <-- ИСПРАВЛЕНО: прокрутка, если содержимое не влезает */
+  overflow-y: auto;
 }
 .modal-overlay.show { opacity: 1; }
 .modal {
   background: var(--card); border-radius: 16px; width: 100%; max-width: 400px;
   padding: 20px; transform: translateY(20px); transition: transform 0.2s;
-  margin: auto; /* <-- ИСПРАВЛЕНО: центрирование + прокрутка при большой высоте */
+  margin: auto;
   max-height: calc(100vh - 40px);
   overflow-y: auto;
 }
@@ -233,7 +235,6 @@ body {
 .btn-secondary { background: var(--border); color: var(--text); }
 .btn-primary { background: var(--accent); color: #fff; }
 
-/* Ограничение размера превью фото в модалке "Выполнено?" */
 #complete-photo-img { max-height: 180px; object-fit: contain; display: block; margin: 0 auto; }
 
 .fab {
