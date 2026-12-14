@@ -101,6 +101,66 @@ function openModal(title, contentHTML, confirmText, onSubmit) {
   setTimeout(() => overlay.querySelector('input[type="text"]')?.focus(), 100);
 }
 
+// --- ГЛОБАЛЬНАЯ ФУНКЦИЯ: модалка "Выполнено?" ---
+// Вызывается из экрана станка (кнопка ✓) и из Обзора (клик по карточке)
+function openCompleteTaskModal(task, machineId) {
+  const remaining = task.total - task.done;
+  const today = formatDate(new Date());
+  let completedPhotoFile = null;
+  
+  openModal('Выполнено?', `
+    <div style="margin-bottom:12px; font-size:15px; color:var(--text-muted)">Заказ ${task.orderNo} · ${task.partName}<br>Осталось: <strong style="color:var(--warn)">${remaining}</strong> (всего ${task.total})</div>
+    <div class="form-group"><label>Сколько сделано</label><input type="number" name="qty" value="${remaining}"></div>
+    <div class="form-group"><label>Дата выполнения</label><input type="date" name="eventDate" value="${today}"></div>
+    <div class="form-group"><label>Заметка</label><textarea name="historyNote" placeholder="..."></textarea></div>
+    <div class="form-group">
+      <label>Фото</label>
+      <div id="complete-photo-preview" style="display:none; margin-bottom:10px;"><img id="complete-photo-img" style="max-width:100%; border-radius:8px;"></div>
+      <input type="file" id="complete-photo-input" accept="image/*" style="display:none;">
+      <button type="button" class="btn btn-secondary" id="btn-upload-complete-photo" style="padding:10px; font-size:14px;">Прикрепить фото</button>
+    </div>
+  `, 'Подтвердить', async (overlay) => {
+    const form = overlay.querySelector('form');
+    const qty = parseInt(form.qty.value, 10);
+    const eventDate = form.eventDate.value;
+    const historyNote = form.historyNote.value.trim();
+    if (isNaN(qty) || qty <= 0 || qty > remaining) { showToast(`От 1 до ${remaining}`); return false; }
+    if (!eventDate) { showToast('Укажите дату'); return false; }
+    const machine = state.machines.find(x => x.id === machineId);
+    const historyRecord = {
+      type: 'done', machineId: machineId,
+      machineSnapshot: machine ? `${machine.number}. ${machine.model}` : '?',
+      orderNo: task.orderNo, partName: task.partName, total: task.total, qty, eventDate,
+      isUrgent: task.isUrgent, isSetup: task.isSetup, note: historyNote,
+      linkedTaskId: task.id, status: 'active'
+    };
+    try {
+      const histId = await put('history', historyRecord);
+      if (completedPhotoFile) await uploadFile('history', histId, 'photo', completedPhotoFile);
+    } catch(e) { showToast('Ошибка: ' + e.message); return false; }
+    const fullDone = (task.done + qty) >= task.total;
+    try {
+      if (fullDone) { await deleteItem('tasks', task.id); }
+      else { task.done += qty; await put('tasks', task); }
+    } catch(e) { showToast('Ошибка обновления: ' + e.message); return false; }
+    render();
+    return true;
+  });
+  
+  setTimeout(() => {
+    const uploadBtn = document.getElementById('btn-upload-complete-photo');
+    const input = document.getElementById('complete-photo-input');
+    if (uploadBtn) uploadBtn.onclick = () => input.click();
+    if (input) input.onchange = (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      completedPhotoFile = file;
+      const objectUrl = URL.createObjectURL(file);
+      document.getElementById('complete-photo-img').src = objectUrl;
+      document.getElementById('complete-photo-preview').style.display = 'block';
+    };
+  }, 100);
+}
+
 function exportExcelReport(startDate, endDate) {
   if (typeof XLSX === 'undefined') { showToast('Ошибка Excel'); return; }
   const wb = XLSX.utils.book_new();
@@ -133,7 +193,7 @@ const screens = {
             <div class="overview-col-body">
               ${mTasks.length === 0 ? '<div style="text-align:center;color:var(--text-muted);font-size:13px;margin-top:20px;">Пусто</div>' : ''}
               ${mTasks.map(t => `
-                <div class="overview-task ${t.isUrgent ? 'is-urgent' : ''} ${t.isSetup ? 'is-setup' : ''}">
+                <div class="overview-task ${t.isUrgent ? 'is-urgent' : ''} ${t.isSetup ? 'is-setup' : ''}" data-task-id="${t.id}">
                   <div class="ot-title">Заказ ${t.orderNo} ${t.isUrgent ? '🚨' : ''} ${t.isSetup ? '🛠️' : ''}</div>
                   <div>${t.partName}</div>
                   <div class="ot-qty">⏳ ${t.total - t.done}(${t.total})</div>
@@ -143,6 +203,17 @@ const screens = {
           </div>`;
       });
       return html + '</div>';
+    },
+    afterRender: () => {
+      // Тап по карточке задачи в Обзоре — открывает модалку "Выполнено?"
+      document.querySelectorAll('.overview-task').forEach(el => {
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const taskId = el.dataset.taskId;
+          const task = state.allTasks.find(t => t.id === taskId);
+          if (task) openCompleteTaskModal(task, task.machineId);
+        });
+      });
     }
   },
   machines: {
@@ -289,60 +360,11 @@ const screens = {
         }, 100);
       };
 
+      // ✓ — использует общую функцию openCompleteTaskModal
       document.querySelectorAll('.btn-check').forEach(btn => {
         btn.onclick = () => {
           const task = state.currentMachineTasks.find(t => t.id === btn.dataset.id);
-          const remaining = task.total - task.done;
-          const today = formatDate(new Date());
-          let completedPhotoFile = null;
-          openModal('Выполнено?', `
-            <div style="margin-bottom:12px; font-size:15px; color:var(--text-muted)">Заказ ${task.orderNo} · ${task.partName}<br>Осталось: <strong style="color:var(--warn)">${remaining}</strong> (всего ${task.total})</div>
-            <div class="form-group"><label>Сколько сделано</label><input type="number" name="qty" value="${remaining}"></div>
-            <div class="form-group"><label>Дата выполнения</label><input type="date" name="eventDate" value="${today}"></div>
-            <div class="form-group"><label>Заметка</label><textarea name="historyNote" placeholder="..."></textarea></div>
-            <div class="form-group">
-              <label>Фото</label>
-              <div id="complete-photo-preview" style="display:none; margin-bottom:10px;"><img id="complete-photo-img" style="max-width:100%; border-radius:8px;"></div>
-              <input type="file" id="complete-photo-input" accept="image/*" style="display:none;">
-              <button type="button" class="btn btn-secondary" id="btn-upload-complete-photo" style="padding:10px; font-size:14px;">Прикрепить фото</button>
-            </div>
-          `, 'Подтвердить', async (overlay) => {
-            const form = overlay.querySelector('form');
-            const qty = parseInt(form.qty.value, 10);
-            const eventDate = form.eventDate.value;
-            const historyNote = form.historyNote.value.trim();
-            if (isNaN(qty) || qty <= 0 || qty > remaining) { showToast(`От 1 до ${remaining}`); return false; }
-            if (!eventDate) { showToast('Укажите дату'); return false; }
-            const historyRecord = {
-              type: 'done', machineId: id,
-              machineSnapshot: `${state.machines.find(x => x.id === id).number}. ${state.machines.find(x => x.id === id).model}`,
-              orderNo: task.orderNo, partName: task.partName, total: task.total, qty, eventDate,
-              isUrgent: task.isUrgent, isSetup: task.isSetup, note: historyNote,
-              linkedTaskId: task.id, status: 'active'
-            };
-            try {
-              const histId = await put('history', historyRecord);
-              if (completedPhotoFile) await uploadFile('history', histId, 'photo', completedPhotoFile);
-            } catch(e) { showToast('Ошибка: ' + e.message); return false; }
-            const originalTask = { ...task };
-            const fullDone = (task.done + qty) >= task.total;
-            try {
-              if (fullDone) { await deleteItem('tasks', task.id); }
-              else { task.done += qty; await put('tasks', task); }
-            } catch(e) { showToast('Ошибка обновления: ' + e.message); return false; }
-            render();
-            return true;
-          });
-          setTimeout(() => {
-            document.getElementById('btn-upload-complete-photo').onclick = () => document.getElementById('complete-photo-input').click();
-            document.getElementById('complete-photo-input').onchange = (e) => {
-              const file = e.target.files[0]; if (!file) return;
-              completedPhotoFile = file;
-              const objectUrl = URL.createObjectURL(file);
-              document.getElementById('complete-photo-img').src = objectUrl;
-              document.getElementById('complete-photo-preview').style.display = 'block';
-            };
-          }, 100);
+          if (task) openCompleteTaskModal(task, id);
         };
       });
 
@@ -923,7 +945,7 @@ const screens = {
         <h3>Экспорт</h3>
         <button class="btn-block" id="btn-export-excel">📊 Excel (всё время)</button>
       </div>
-      <div class="placeholder" style="padding:20px 0;">Версия 3.5 · Миниатюры</div>`;
+      <div class="placeholder" style="padding:20px 0;">Версия 3.6 · Обзор</div>`;
     },
     afterRender: () => {
       document.querySelectorAll('input[name="theme"]').forEach((r) => {
@@ -1052,19 +1074,13 @@ document.addEventListener('click', (e) => {
   const target = e.target;
   if (target.tagName !== 'IMG') return;
   if (target.closest('#tabbar') || target.closest('#app-header')) return;
-  
-  // Миниатюры в списках — открывают лайтбокс, не переходя в карточку
   if (target.classList.contains('list-thumb')) {
     e.preventDefault();
     e.stopPropagation();
     openLightbox(target.src);
     return;
   }
-  
-  // Мелкие иконки — пропускаем
   if (target.width && target.width < 60) return;
-  
-  // Крупные фото — открываем лайтбокс
   if (target.closest('#app-main') || target.closest('.modal-overlay')) {
     e.preventDefault();
     e.stopPropagation();
