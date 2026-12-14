@@ -1,4 +1,4 @@
-const CACHE = 'uchet-v40';
+const CACHE = 'uchet-v41';
 const ASSETS = [
   './', './index.html', './css/style.css', 
   './js/app.js', './js/db.js', './js/xlsx.full.min.js',
@@ -32,18 +32,13 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
-  
   e.respondWith(
     fetch(e.request)
       .then((response) => {
         const responseClone = response.clone();
-        caches.open(CACHE).then((cache) => {
-          cache.put(e.request, responseClone);
-        });
+        caches.open(CACHE).then((cache) => { cache.put(e.request, responseClone); });
         return response;
       })
-      .catch(() => {
-        return caches.match(e.request);
-      })
+      .catch(() => caches.match(e.request))
   );
 });
